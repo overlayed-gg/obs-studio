@@ -11,6 +11,8 @@
 #include <util/util_uint64.h>
 #include <ipc-util/pipe.h>
 #include <util/windows/obfuscate.h>
+#include <psapi.h>
+
 #include "inject-library.h"
 #include "compat-helpers.h"
 #include "graphics-hook-info.h"
@@ -29,9 +31,7 @@
 
 /* clang-format off */
 
-#define SETTING_MODE                 "capture_mode"
-#define SETTING_CAPTURE_WINDOW       "window"
-#define SETTING_WINDOW_PRIORITY      "priority"
+#define SETTING_CAPTURE_PROCESS      "process_id"
 #define SETTING_COMPATIBILITY        "sli_compatibility"
 #define SETTING_CURSOR               "capture_cursor"
 #define SETTING_TRANSPARENCY         "allow_transparency"
@@ -43,12 +43,6 @@
 #define SETTING_RGBA10A2_SPACE       "rgb10a2_space"
 #define SETTINGS_COMPAT_INFO         "compat_info"
 
-/* deprecated */
-#define SETTING_ANY_FULLSCREEN   "capture_any_fullscreen"
-
-#define SETTING_MODE_ANY         "any_fullscreen"
-#define SETTING_MODE_WINDOW      "window"
-#define SETTING_MODE_HOTKEY      "hotkey"
 
 #define HOTKEY_START             "hotkey_start"
 #define HOTKEY_STOP              "hotkey_stop"
@@ -97,11 +91,7 @@ enum hook_rate { HOOK_RATE_SLOW, HOOK_RATE_NORMAL, HOOK_RATE_FAST, HOOK_RATE_FAS
 #define RGBA10A2_SPACE_2100PQ "2100pq"
 
 struct game_capture_config {
-	char *title;
-	char *class;
-	char *executable;
-	enum window_priority priority;
-	enum capture_mode mode;
+	DWORD process_id;
 	bool cursor;
 	bool force_shmem;
 	bool allow_transparency;
@@ -134,12 +124,6 @@ struct game_capture {
 	float retry_time;
 	float fps_reset_time;
 	float retry_interval;
-	struct dstr title;
-	struct dstr class;
-	struct dstr executable;
-	enum window_priority priority;
-	obs_hotkey_pair_id hotkey_pair;
-	volatile long hotkey_window;
 	volatile bool deactivate_hook;
 	volatile bool activate_hook_now;
 	bool wait_for_target_startup;
@@ -378,9 +362,6 @@ static void stop_capture(struct game_capture *gc)
 
 static inline void free_config(struct game_capture_config *config)
 {
-	bfree(config->title);
-	bfree(config->class);
-	bfree(config->executable);
 	memset(config, 0, sizeof(*config));
 }
 
@@ -395,47 +376,18 @@ static void game_capture_destroy(void *data)
 	signal_handler_t *sh = obs_source_get_signal_handler(gc->source);
 	signal_handler_disconnect(sh, "rename", rename_audio_source, &gc->audio_source);
 
-	if (gc->hotkey_pair)
-		obs_hotkey_pair_unregister(gc->hotkey_pair);
-
 	obs_enter_graphics();
 	cursor_data_free(&gc->cursor_data);
 	obs_leave_graphics();
 
-	dstr_free(&gc->title);
-	dstr_free(&gc->class);
-	dstr_free(&gc->executable);
 	free_config(&gc->config);
 	bfree(gc);
 }
 
-static inline bool using_older_non_mode_format(obs_data_t *settings)
-{
-	return obs_data_has_user_value(settings, SETTING_ANY_FULLSCREEN) &&
-	       !obs_data_has_user_value(settings, SETTING_MODE);
-}
-
-static inline void get_config(struct game_capture_config *cfg, obs_data_t *settings, const char *window)
+static inline void get_config(struct game_capture_config *cfg, obs_data_t *settings)
 {
 	const char *mode_str = NULL;
 
-	ms_build_window_strings(window, &cfg->class, &cfg->title, &cfg->executable);
-
-	if (using_older_non_mode_format(settings)) {
-		bool any = obs_data_get_bool(settings, SETTING_ANY_FULLSCREEN);
-		mode_str = any ? SETTING_MODE_ANY : SETTING_MODE_WINDOW;
-	} else {
-		mode_str = obs_data_get_string(settings, SETTING_MODE);
-	}
-
-	if (mode_str && strcmp(mode_str, SETTING_MODE_WINDOW) == 0)
-		cfg->mode = CAPTURE_MODE_WINDOW;
-	else if (mode_str && strcmp(mode_str, SETTING_MODE_HOTKEY) == 0)
-		cfg->mode = CAPTURE_MODE_HOTKEY;
-	else
-		cfg->mode = CAPTURE_MODE_ANY;
-
-	cfg->priority = (enum window_priority)obs_data_get_int(settings, SETTING_WINDOW_PRIORITY);
 	cfg->force_shmem = obs_data_get_bool(settings, SETTING_COMPATIBILITY);
 	cfg->cursor = obs_data_get_bool(settings, SETTING_CURSOR);
 	cfg->allow_transparency = obs_data_get_bool(settings, SETTING_TRANSPARENCY);
@@ -446,6 +398,7 @@ static inline void get_config(struct game_capture_config *cfg, obs_data_t *setti
 	cfg->hook_rate = (enum hook_rate)obs_data_get_int(settings, SETTING_HOOK_RATE);
 	cfg->is_10a2_2100pq = strcmp(obs_data_get_string(settings, SETTING_RGBA10A2_SPACE), "2100pq") == 0;
 	cfg->capture_audio = obs_data_get_bool(settings, SETTING_CAPTURE_AUDIO);
+	cfg->process_id = (DWORD)obs_data_get_int(settings, SETTING_CAPTURE_PROCESS);
 }
 
 static inline int s_cmp(const char *str1, const char *str2)
@@ -458,14 +411,8 @@ static inline int s_cmp(const char *str1, const char *str2)
 
 static inline bool capture_needs_reset(struct game_capture_config *cfg1, struct game_capture_config *cfg2)
 {
-	if (cfg1->mode != cfg2->mode) {
+	if (cfg1->process_id != cfg2->process_id) {
 		return true;
-
-	} else if (cfg1->mode == CAPTURE_MODE_WINDOW &&
-		   (s_cmp(cfg1->class, cfg2->class) != 0 || s_cmp(cfg1->title, cfg2->title) != 0 ||
-		    s_cmp(cfg1->executable, cfg2->executable) != 0 || cfg1->priority != cfg2->priority)) {
-		return true;
-
 	} else if (cfg1->force_shmem != cfg2->force_shmem) {
 		return true;
 
@@ -479,38 +426,6 @@ static inline bool capture_needs_reset(struct game_capture_config *cfg1, struct 
 	return false;
 }
 
-static bool hotkey_start(void *data, obs_hotkey_pair_id id, obs_hotkey_t *hotkey, bool pressed)
-{
-	UNUSED_PARAMETER(id);
-	UNUSED_PARAMETER(hotkey);
-
-	struct game_capture *gc = data;
-
-	if (pressed && gc->config.mode == CAPTURE_MODE_HOTKEY) {
-		info("Activate hotkey pressed");
-		os_atomic_set_long(&gc->hotkey_window, (long)(uintptr_t)GetForegroundWindow());
-		os_atomic_set_bool(&gc->deactivate_hook, true);
-		os_atomic_set_bool(&gc->activate_hook_now, true);
-	}
-
-	return true;
-}
-
-static bool hotkey_stop(void *data, obs_hotkey_pair_id id, obs_hotkey_t *hotkey, bool pressed)
-{
-	UNUSED_PARAMETER(id);
-	UNUSED_PARAMETER(hotkey);
-
-	struct game_capture *gc = data;
-
-	if (pressed && gc->config.mode == CAPTURE_MODE_HOTKEY) {
-		info("Deactivate hotkey pressed");
-		os_atomic_set_bool(&gc->deactivate_hook, true);
-	}
-
-	return true;
-}
-
 static void game_capture_get_hooked(void *data, calldata_t *cd)
 {
 	struct game_capture *gc = data;
@@ -518,16 +433,6 @@ static void game_capture_get_hooked(void *data, calldata_t *cd)
 		return;
 
 	calldata_set_bool(cd, "hooked", gc->capturing);
-
-	if (gc->capturing) {
-		calldata_set_string(cd, "title", gc->title.array);
-		calldata_set_string(cd, "class", gc->class.array);
-		calldata_set_string(cd, "executable", gc->executable.array);
-	} else {
-		calldata_set_string(cd, "title", "");
-		calldata_set_string(cd, "class", "");
-		calldata_set_string(cd, "executable", "");
-	}
 }
 
 static void game_capture_update(void *data, obs_data_t *settings)
@@ -535,35 +440,18 @@ static void game_capture_update(void *data, obs_data_t *settings)
 	struct game_capture *gc = data;
 	struct game_capture_config cfg;
 	bool reset_capture = false;
-	const char *window = obs_data_get_string(settings, SETTING_CAPTURE_WINDOW);
 
-	get_config(&cfg, settings, window);
+	get_config(&cfg, settings);
 	reset_capture = capture_needs_reset(&cfg, &gc->config);
 
 	gc->error_acquiring = false;
-
-	if (cfg.mode == CAPTURE_MODE_HOTKEY && gc->config.mode != CAPTURE_MODE_HOTKEY) {
-		gc->activate_hook = false;
-	} else {
-		gc->activate_hook = !!window && !!*window;
-	}
+	gc->activate_hook = cfg.process_id != 0;
 
 	free_config(&gc->config);
 	gc->config = cfg;
 	gc->retry_interval = DEFAULT_RETRY_INTERVAL * hook_rate_to_float(gc->config.hook_rate);
 	gc->wait_for_target_startup = false;
 	gc->is_10a2_2100pq = gc->config.is_10a2_2100pq;
-
-	dstr_free(&gc->title);
-	dstr_free(&gc->class);
-	dstr_free(&gc->executable);
-
-	if (cfg.mode == CAPTURE_MODE_WINDOW) {
-		dstr_copy(&gc->title, gc->config.title);
-		dstr_copy(&gc->class, gc->config.class);
-		dstr_copy(&gc->executable, gc->config.executable);
-		gc->priority = gc->config.priority;
-	}
 
 	if (!gc->initial_config) {
 		if (reset_capture) {
@@ -574,8 +462,7 @@ static void game_capture_update(void *data, obs_data_t *settings)
 	}
 
 	/* Linked audio capture source stuff */
-	setup_audio_source(gc->source, &gc->audio_source, cfg.mode == CAPTURE_MODE_WINDOW ? window : NULL,
-			   cfg.capture_audio, cfg.priority);
+	setup_audio_source(gc->source, &gc->audio_source, NULL, cfg.capture_audio, WINDOW_PRIORITY_EXE);
 }
 
 extern void wait_for_hook_initialization(void);
@@ -589,8 +476,6 @@ static void *game_capture_create(obs_data_t *settings, obs_source_t *source)
 	gc->source = source;
 	gc->initial_config = true;
 	gc->retry_interval = DEFAULT_RETRY_INTERVAL * hook_rate_to_float(gc->config.hook_rate);
-	gc->hotkey_pair = obs_hotkey_pair_register_source(gc->source, HOTKEY_START, TEXT_HOTKEY_START, HOTKEY_STOP,
-							  TEXT_HOTKEY_STOP, hotkey_start, hotkey_stop, gc, gc);
 
 	const HMODULE hModuleUser32 = GetModuleHandle(L"User32.dll");
 	if (hModuleUser32) {
@@ -693,7 +578,7 @@ static inline bool open_target_process(struct game_capture *gc)
 {
 	gc->target_process = open_process(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, false, gc->process_id);
 	if (!gc->target_process) {
-		warn("could not open process: %s", gc->config.executable);
+		warn("could not open process: %u", gc->process_id);
 		return false;
 	}
 
@@ -746,7 +631,7 @@ static inline bool attempt_existing_hook(struct game_capture *gc)
 {
 	gc->hook_restart = open_event_gc(gc, EVENT_CAPTURE_RESTART);
 	if (gc->hook_restart) {
-		debug("existing hook found, signaling process: %s", gc->config.executable);
+		debug("existing hook found, signaling process: %u", gc->process_id);
 		SetEvent(gc->hook_restart);
 		return true;
 	}
@@ -861,7 +746,7 @@ static inline bool hook_direct(struct game_capture *gc, const char *hook_path_re
 
 	process = open_process(PROCESS_ALL_ACCESS, false, gc->process_id);
 	if (!process) {
-		warn("hook_direct: could not open process: %s (%lu)", gc->config.executable, GetLastError());
+		warn("hook_direct: could not open process: %u (%lu)", gc->process_id, GetLastError());
 		return false;
 	}
 
@@ -1010,27 +895,6 @@ static bool init_events(struct game_capture *gc);
 
 static bool init_hook(struct game_capture *gc)
 {
-	struct dstr exe = {0};
-	bool blacklisted_process = false;
-
-	if (gc->config.mode == CAPTURE_MODE_ANY) {
-		if (ms_get_window_exe(&exe, gc->next_window)) {
-			info("attempting to hook fullscreen process: %s", exe.array);
-		}
-	} else {
-		if (ms_get_window_exe(&exe, gc->next_window)) {
-			info("attempting to hook process: %s", exe.array);
-		}
-	}
-
-	blacklisted_process = is_blacklisted_exe(exe.array);
-	if (blacklisted_process)
-		info("cannot capture %s due to being blacklisted", exe.array);
-	dstr_free(&exe);
-
-	if (blacklisted_process) {
-		return false;
-	}
 	if (target_suspended(gc)) {
 		return false;
 	}
@@ -1154,21 +1018,76 @@ static void get_fullscreen_window(struct game_capture *gc)
 	}
 }
 
-static void get_selected_window(struct game_capture *gc)
-{
+typedef struct window_query_ {
+	DWORD process_id;
+	HMODULE module;
 	HWND window;
+} window_query;
 
-	if (dstr_cmpi(&gc->class, "dwm") == 0) {
-		wchar_t class_w[512];
-		os_utf8_to_wcs(gc->class.array, 0, class_w, 512);
-		window = FindWindowW(class_w, NULL);
-	} else {
-		window = ms_find_window(INCLUDE_MINIMIZED, gc->priority, gc->class.array, gc->title.array,
-					gc->executable.array);
+static BOOL CALLBACK find_process_window(HWND window, window_query* query) {
+	DWORD process_id;
+	DWORD thread_id = GetWindowThreadProcessId(window, &process_id);
+	if (thread_id == 0) {
+		return true;
 	}
 
-	if (window) {
-		setup_window(gc, window);
+	if (process_id != query->process_id) {
+		return true;
+	}
+
+	HMODULE module;
+	if (IsWindowUnicode(window)) {
+		module = (HMODULE)GetWindowLongPtrW(window, GWLP_HINSTANCE);
+		if (module == NULL) {
+			return true;
+		}
+
+		if (query->module != module) {
+			return true;
+		}
+	} else {
+		module = (HMODULE)GetWindowLongPtrA(window, GWLP_HINSTANCE);
+		if (module == NULL) {
+			return true;
+		}
+
+		if (query->module != module) {
+			return true;
+		}
+	}
+
+	query->window = window;
+	return false;
+}
+
+static void get_selected_window(struct game_capture *gc)
+{
+	HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, gc->config.process_id);
+	if (process == NULL) {
+		warn("failed to open process handle, error: %u", GetLastError());
+		return;
+	}
+
+	HMODULE module;
+	DWORD needed;
+
+	if (!EnumProcessModules(process, &module, sizeof(module), &needed)) {
+		warn("failed to retrieve main process module, error: %u", GetLastError());
+		return;
+	}
+
+	CloseHandle(process);
+
+	window_query query = {
+		.process_id = gc->config.process_id,
+		.module = module,
+		.window = NULL
+	};
+
+	EnumWindows((WNDENUMPROC)find_process_window, (LPARAM)&query);
+
+	if (query.window != NULL) {
+		setup_window(gc, query.window);
 	} else {
 		gc->wait_for_target_startup = true;
 	}
@@ -1176,11 +1095,7 @@ static void get_selected_window(struct game_capture *gc)
 
 static void try_hook(struct game_capture *gc)
 {
-	if (gc->config.mode == CAPTURE_MODE_ANY) {
-		get_fullscreen_window(gc);
-	} else {
-		get_selected_window(gc);
-	}
+	get_selected_window(gc);
 
 	if (gc->next_window) {
 		gc->thread_id = GetWindowThreadProcessId(gc->next_window, &gc->process_id);
@@ -1703,7 +1618,7 @@ static void game_capture_tick(void *data, float seconds)
 	bool deactivate = os_atomic_set_bool(&gc->deactivate_hook, false);
 	bool activate_now = os_atomic_set_bool(&gc->activate_hook_now, false);
 
-	if (activate_now) {
+	/*if (activate_now) {
 		HWND hwnd = (HWND)(uintptr_t)os_atomic_load_long(&gc->hotkey_window);
 
 		if (ms_is_uwp_window(hwnd))
@@ -1722,7 +1637,7 @@ static void game_capture_tick(void *data, float seconds)
 		}
 	} else if (deactivate) {
 		gc->activate_hook = false;
-	}
+	}*/
 
 	if (!obs_source_showing(gc->source)) {
 		if (gc->showing) {
@@ -1775,18 +1690,10 @@ static void game_capture_tick(void *data, float seconds)
 
 		// If capture was successful, send a hooked signal
 		if (gc->capturing) {
-			if (gc->config.mode == CAPTURE_MODE_ANY) {
-				ms_get_window_exe(&gc->executable, gc->window);
-				ms_get_window_title(&gc->title, gc->window);
-				ms_get_window_class(&gc->class, gc->window);
-			}
 			signal_handler_t *sh = obs_source_get_signal_handler(gc->source);
 			calldata_t data = {0};
 
 			calldata_set_ptr(&data, "source", gc->source);
-			calldata_set_string(&data, "title", gc->title.array);
-			calldata_set_string(&data, "class", gc->class.array);
-			calldata_set_string(&data, "executable", gc->executable.array);
 
 			signal_handler_signal(sh, "hooked", &data);
 			calldata_free(&data);
@@ -1805,7 +1712,7 @@ static void game_capture_tick(void *data, float seconds)
 
 	if (!gc->active) {
 		if (!gc->error_acquiring && gc->retry_time > gc->retry_interval) {
-			if (gc->config.mode == CAPTURE_MODE_ANY || gc->activate_hook) {
+			if (gc->activate_hook) {
 				try_hook(gc);
 				gc->retry_time = 0.0f;
 			}
@@ -2106,8 +2013,6 @@ static const char *game_capture_name(void *unused)
 
 static void game_capture_defaults(obs_data_t *settings)
 {
-	obs_data_set_default_string(settings, SETTING_MODE, SETTING_MODE_ANY);
-	obs_data_set_default_int(settings, SETTING_WINDOW_PRIORITY, (int)WINDOW_PRIORITY_EXE);
 	obs_data_set_default_bool(settings, SETTING_COMPATIBILITY, false);
 	obs_data_set_default_bool(settings, SETTING_CURSOR, true);
 	obs_data_set_default_bool(settings, SETTING_TRANSPARENCY, false);
@@ -2117,69 +2022,6 @@ static void game_capture_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, SETTING_ANTI_CHEAT_HOOK, true);
 	obs_data_set_default_int(settings, SETTING_HOOK_RATE, (int)HOOK_RATE_NORMAL);
 	obs_data_set_default_string(settings, SETTING_RGBA10A2_SPACE, RGBA10A2_SPACE_SRGB);
-}
-
-static bool mode_callback(obs_properties_t *ppts, obs_property_t *p, obs_data_t *settings)
-{
-	bool capture_window;
-
-	if (using_older_non_mode_format(settings)) {
-		capture_window = !obs_data_get_bool(settings, SETTING_ANY_FULLSCREEN);
-	} else {
-		const char *mode = obs_data_get_string(settings, SETTING_MODE);
-		capture_window = strcmp(mode, SETTING_MODE_WINDOW) == 0;
-	}
-
-	p = obs_properties_get(ppts, SETTING_CAPTURE_WINDOW);
-	obs_property_set_visible(p, capture_window);
-
-	p = obs_properties_get(ppts, SETTING_WINDOW_PRIORITY);
-	obs_property_set_visible(p, capture_window);
-
-	return true;
-}
-
-static bool window_changed_callback(obs_properties_t *ppts, obs_property_t *p, obs_data_t *settings)
-{
-	bool modified = ms_check_window_property_setting(ppts, p, settings, SETTING_CAPTURE_WINDOW, 1);
-
-	bool capture_any;
-	if (using_older_non_mode_format(settings)) {
-		capture_any = obs_data_get_bool(settings, SETTING_ANY_FULLSCREEN);
-	} else {
-		const char *mode = obs_data_get_string(settings, SETTING_MODE);
-		capture_any = strcmp(mode, SETTING_MODE_ANY) == 0 || strcmp(mode, SETTING_MODE_HOTKEY) == 0;
-	}
-
-	if (capture_any)
-		return modified;
-
-	const char *window = obs_data_get_string(settings, SETTING_CAPTURE_WINDOW);
-
-	char *class;
-	char *exe;
-	char *title;
-	ms_build_window_strings(window, &class, &title, &exe);
-	struct compat_result *compat = check_compatibility(title, class, exe, GAME_CAPTURE);
-	bfree(title);
-	bfree(exe);
-	bfree(class);
-
-	obs_property_t *p_warn = obs_properties_get(ppts, SETTINGS_COMPAT_INFO);
-
-	if (!compat) {
-		modified = obs_property_visible(p_warn) || modified;
-		obs_property_set_visible(p_warn, false);
-		return modified;
-	}
-
-	obs_property_set_long_description(p_warn, compat->message);
-	obs_property_text_set_info_type(p_warn, compat->severity);
-	obs_property_set_visible(p_warn, true);
-
-	compat_result_free(compat);
-
-	return true;
 }
 
 static BOOL CALLBACK EnumFirstMonitor(HMONITOR monitor, HDC hdc, LPRECT rc, LPARAM data)
@@ -2218,42 +2060,8 @@ static obs_properties_t *game_capture_properties(void *data)
 		}
 	}
 
-	/* update from deprecated settings */
-	if (data) {
-		struct game_capture *gc = data;
-		obs_data_t *settings = obs_source_get_settings(gc->source);
-		if (using_older_non_mode_format(settings)) {
-			bool any = obs_data_get_bool(settings, SETTING_ANY_FULLSCREEN);
-			const char *mode = any ? SETTING_MODE_ANY : SETTING_MODE_WINDOW;
-
-			obs_data_set_string(settings, SETTING_MODE, mode);
-		}
-		obs_data_release(settings);
-	}
-
 	obs_properties_t *ppts = obs_properties_create();
 	obs_property_t *p;
-
-	p = obs_properties_add_list(ppts, SETTING_MODE, TEXT_MODE, OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-
-	obs_property_list_add_string(p, TEXT_MODE_ANY, SETTING_MODE_ANY);
-	obs_property_list_add_string(p, TEXT_MODE_WINDOW, SETTING_MODE_WINDOW);
-	obs_property_list_add_string(p, TEXT_MODE_HOTKEY, SETTING_MODE_HOTKEY);
-
-	obs_property_set_modified_callback(p, mode_callback);
-
-	p = obs_properties_add_list(ppts, SETTING_CAPTURE_WINDOW, TEXT_WINDOW, OBS_COMBO_TYPE_LIST,
-				    OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p, "", "");
-	ms_fill_window_list(p, INCLUDE_MINIMIZED, window_not_blacklisted);
-
-	obs_property_set_modified_callback(p, window_changed_callback);
-
-	p = obs_properties_add_list(ppts, SETTING_WINDOW_PRIORITY, TEXT_MATCH_PRIORITY, OBS_COMBO_TYPE_LIST,
-				    OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(p, TEXT_MATCH_TITLE, WINDOW_PRIORITY_TITLE);
-	obs_property_list_add_int(p, TEXT_MATCH_CLASS, WINDOW_PRIORITY_CLASS);
-	obs_property_list_add_int(p, TEXT_MATCH_EXE, WINDOW_PRIORITY_EXE);
 
 	p = obs_properties_add_text(ppts, SETTINGS_COMPAT_INFO, NULL, OBS_TEXT_INFO);
 	obs_property_set_enabled(p, false);
