@@ -17,25 +17,4 @@ It builds with OBS: the `windows-x64` preset includes it (through `ogg/ogg.cmake
 CMake downloads `spdlog`, used header-only with its bundled `fmt`. New source files have to be listed in
 `CMakeLists.txt`.
 
-## Running
-
-A full build puts the exe in `bin/obs/bin/64bit/`. Start it from that folder: plugins are loaded
-from `../../core`.
-
-## Controlling it
-
-The launcher is overlayed-native's: it creates a rune session and a `rune::RecordInterface` remote, then starts
-
-`overlayed_recorder_x64.exe -- <pipe name> <channel> <process id>`
-
-with the remote's channel. `ChannelPipe` is the connecting end of that session, on the pipe format of
-`ChannelPipeFactory`. It gives the channel's packets to `RecordInterface::Execute`, which reads the routine
-(`rec::RecordRoutine`) and its arguments (`Pipelines/PipelineReader.hpp`) and calls it. A pipeline
-`rec::FindPipelineFailure` finds a problem in is refused. Saved clips are reported through `RecordNotifier`, to the
-channel `ConnectNotifier` names.
-
-The process exits once the remote is destroyed or the launcher goes: that destroys the `RecordInterface`, which holds
-the queue.
-
-Only what the recorder needs is here: it can't create sessions or channels, and routines have no results. The routine
-ids and the pipeline's fields must match overlayed-native's.
+[BUILDING.md](BUILDING.md) has every step to build and package it.
