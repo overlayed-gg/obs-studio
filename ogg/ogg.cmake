@@ -1,16 +1,18 @@
-# Overlayed: collect build artifacts into <source>/bin on every build.
+# Overlayed: build the recorder process (ogg/recorder) and collect build artifacts into <source>/bin on every build.
 #
-#   bin/obs/      the runnable OBS build (bin/64bit/obs64.exe, core/, data/)
+#   bin/obs/      the runnable OBS build (bin/64bit/obs64.exe and overlayed_recorder_x64.exe, core/, data/)
 #   bin/libobs/   libobs headers (include/), import libs (lib/), DLLs (bin/64bit/), CMake configs (cmake/)
 #
 # Loaded right after project(obs-studio) via CMAKE_PROJECT_obs-studio_INCLUDE (see CMakePresets.json),
-# so no upstream CMakeLists.txt changes are needed. Not passed on to the build_x86 helper build.
+# so the only upstream CMakeLists.txt change is the root one adding ogg/recorder. Not passed on to the build_x86 helper
+# build.
 #
 # Works by adding an "ogg-artifacts" target to ALL that depends on every other target in ALL and runs
 # `cmake --install` once they are built, so it runs for both `cmake --build` and Build Solution in VS.
 
 set(OGG_BIN_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "Where build artifacts are collected")
 option(OGG_COLLECT_ARTIFACTS "Collect build artifacts into OGG_BIN_DIR on every build" ON)
+option(OGG_BUILD_RECORDER "Build the recorder process (ogg/recorder)" ON)
 
 # Also makes a manual INSTALL target build land in bin/obs.
 set(CMAKE_INSTALL_PREFIX "${OGG_BIN_DIR}/obs" CACHE PATH "Install directory" FORCE)
