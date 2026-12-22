@@ -159,5 +159,12 @@ foreach(target IN ITEMS overlayed-recorder-utility overlayed-recorder)
   source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${target_files})
 endforeach()
 
-# Goes next to obs64.exe: plugins are loaded from ../../core
+# Goes in bin/64bit: plugins are loaded from ../../core
 set_target_properties_obs(overlayed-recorder PROPERTIES OUTPUT_NAME overlayed_recorder_x64)
+
+# The OBS app (obs-studio) is removed, so the recorder takes over its job of building every module and helper
+# executable and bundling their third-party DLLs (FFmpeg, x264, Qt, ...) into bin/64bit.
+get_property(_ogg_executables GLOBAL PROPERTY _OBS_EXECUTABLES)
+list(REMOVE_ITEM _ogg_executables overlayed-recorder)
+add_dependencies(overlayed-recorder ${_ogg_executables})
+_bundle_dependencies(overlayed-recorder)

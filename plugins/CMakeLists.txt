@@ -48,25 +48,9 @@ add_core_module(
     PLATFORMS WINDOWS MACOS LINUX
     WITH_MESSAGE
 )
-add_core_module(aja-output-ui PLATFORMS WINDOWS MACOS LINUX WITH_MESSAGE)
 add_core_module(coreaudio-encoder PLATFORMS WINDOWS MACOS)
 add_core_module(
     decklink
-    PLATFORMS WINDOWS MACOS LINUX
-    WITH_MESSAGE
-)
-add_core_module(
-    decklink-captions
-    PLATFORMS WINDOWS MACOS LINUX
-    WITH_MESSAGE
-)
-add_core_module(
-    decklink-output-ui
-    PLATFORMS WINDOWS MACOS LINUX
-    WITH_MESSAGE
-)
-add_core_module(
-    frontend-tools
     PLATFORMS WINDOWS MACOS LINUX
     WITH_MESSAGE
 )

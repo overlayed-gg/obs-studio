@@ -15,7 +15,6 @@ include(compilerconfig)
 include(defaults)
 include(helpers)
 
-option(ENABLE_FRONTEND "Enable building with UI (requires Qt)" ON)
 option(ENABLE_SCRIPTING "Enable scripting support" ON)
 option(ENABLE_HEVC "Enable HEVC encoders" ON)
 
@@ -32,7 +31,8 @@ add_subdirectory(plugins)
 
 add_subdirectory(test/test-input)
 
-add_subdirectory(frontend)
+# Overlayed: the OBS app is removed, only obs-frontend-api is kept for the plugins that link it
+add_subdirectory(frontend/api)
 
 # Overlayed: set by ogg/ogg.cmake
 if(OGG_BUILD_RECORDER)
