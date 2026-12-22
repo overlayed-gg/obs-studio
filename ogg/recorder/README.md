@@ -19,7 +19,7 @@ CMake downloads `spdlog`, used header-only with its bundled `fmt`. New source fi
 
 ## Running
 
-A full build puts the exe in `bin/obs/bin/64bit/`, next to `obs64.exe`. Start it from that folder: plugins are loaded
+A full build puts the exe in `bin/obs/bin/64bit/`. Start it from that folder: plugins are loaded
 from `../../core`.
 
 ## Controlling it

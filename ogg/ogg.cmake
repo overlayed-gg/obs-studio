@@ -1,6 +1,6 @@
 # Overlayed: build the recorder process (ogg/recorder) and collect build artifacts into <source>/bin on every build.
 #
-#   bin/obs/   the runnable OBS build (bin/64bit/obs64.exe and overlayed_recorder_x64.exe, core/, data/)
+#   bin/obs/   the runnable build (bin/64bit/overlayed_recorder_x64.exe, core/, data/)
 #
 # Loaded right after project(obs-studio) via CMAKE_PROJECT_obs-studio_INCLUDE (see CMakePresets.json),
 # so the only upstream CMakeLists.txt change is the root one adding ogg/recorder. Not passed on to the build_x86 helper
