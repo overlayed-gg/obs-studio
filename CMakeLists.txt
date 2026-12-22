@@ -34,4 +34,9 @@ add_subdirectory(test/test-input)
 
 add_subdirectory(frontend)
 
+# Overlayed: set by ogg/ogg.cmake
+if(OGG_BUILD_RECORDER)
+  add_subdirectory(ogg/recorder)
+endif()
+
 message_configuration()
